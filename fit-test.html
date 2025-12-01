@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Suivi Fitness</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body{font-family:Inter,Roboto,Arial;background:#eef1f6;margin:0;padding:20px;color:#1a1a1a}
+    h1{font-size:26px;margin-bottom:16px;font-weight:600;text-align:center}
+    .container{max-width:1000px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+    .card{background:white;padding:20px;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,0.07)}
+    .row{display:flex;gap:16px;flex-wrap:wrap}
+    .col{flex:1 1 200px;display:flex;flex-direction:column}
+    label{margin-bottom:6px;font-size:14px;font-weight:500;color:#333}
+    input,select,button{padding:10px;border-radius:10px;border:1px solid #ccd2e0;font-size:15px;background:#f9fafc}
+    input:focus,select:focus{outline:none;border-color:#4f46e5;box-shadow:0 0 0 2px rgba(79,70,229,.2)}
+    button{cursor:pointer;font-weight:600}
+    .primary{background:#4f46e5;color:white;border:none}
+    .secondary{background:white;border:1px solid #ccd2e0;color:#333}
+    #chartContainer{width:100%;height:360px}
+    canvas{background:white;border-radius:12px;box-shadow:0 10px 25px rgba(0,0,0,0.08)}
+    .result{font-size:18px;font-weight:700;margin-top:10px}
+    .muted{color:#666;font-size:14px}
+    table{width:100%;border-collapse:collapse;margin-top:10px}
+    th,td{border:1px solid #ccc;padding:8px;text-align:center}
+    th{background:#f3f4f6}
+    .toggle-group{display:flex;gap:10px;margin-top:5px}
+    .small{font-size:13px;color:#555}
+  </style>
+</head>
+<body>
+  <h1>Tableau de Bord Fitness</h1>
+  <div class="container">
+
+    <div class="card">
+      <h2>Entrée des paramètres</h2>
+      <div class="row">
+        <div class="col">
+          <label>Date</label>
+          <input id="dateInput" type="date" />
+        </div>
+        <div class="col">
+          <label>Poids (kg)</label>
+          <input id="massInput" type="number" step="0.1" placeholder="ex: 70" />
+        </div>
+        <div class="col">
+          <label>Taille (m)</label>
+          <input id="heightInput" type="number" step="0.01" placeholder="ex: 1.75" />
+        </div>
+        <div class="col">
+          <label>Mesure à utiliser</label>
+          <input id="bfPercent" type="number" step="0.1" placeholder="ex: 18" />
+          <input id="skinFold" type="number" step="0.1" placeholder="ex: 10" style="display:none; margin-top:5px;" />
+          <div class="toggle-group" style="margin-top:8px;">
+            <label><input type="radio" name="measure" value="bf" checked /> Bodyfat %</label>
+            <label><input type="radio" name="measure" value="skinFold" /> Pli abdominal (mm)</label>
+          </div>
+          <div class="small">Choisir la mesure à utiliser pour le calcul</div>
+        </div>
+        <div class="col">
+          <label>Genre</label>
+          <div class="toggle-group">
+            <label><input type="radio" name="gender" value="male" checked /> Homme</label>
+            <label><input type="radio" name="gender" value="female" /> Femme</label>
+          </div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="addEntry">Ajouter aux données</button>
+        <button class="secondary" id="resetData">Réinitialiser données</button>
+      </div>
+      <div id="output" class="result">Fitness : — | Bodyfat : —</div>
+    </div>
+
+    <div class="card">
+      <h2>Graphique de progression</h2>
+      <div id="chartContainer">
+        <canvas id="fitnessChart"></canvas>
+      </div>
+      <p class="muted">Affiche Fitness, Bodyfat (%) et poids en fonction des jours.</p>
+    </div>
+
+    <div class="card">
+      <h2>Historique</h2>
+      <table id="historyTable">
+        <thead><tr><th>Date</th><th>Poids (kg)</th><th>Taille (m)</th><th>Bodyfat %</th><th>Pli abdominal (mm)</th><th>Fitness</th><th>Actions</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+// Defensive, well-formed version of the previous script.
+// Main fixes:
+// - ensure no stray parentheses or syntax issues
+// - avoid calling toFixed on null/undefined values
+// - sort by date reliably and format labels
+// - fixed chart scales and safe dataset mapping
+
+let data = JSON.parse(localStorage.getItem('fitnessData')||'[]');
+let chart = null;
+
+function parseNumber(x){
+  const n = Number(x);
+  return Number.isFinite(n) ? n : null;
+}
+
+function computeBF(bfPercent, skinFold, isMale){
+  const bfN = parseNumber(bfPercent);
+  const sfN = parseNumber(skinFold);
+  if(bfN !== null && bfN > 0){
+    return bfN/100; // fraction
+  }
+  if(sfN !== null && sfN > 0){
+    let bf = 0.3 + 0.72 * sfN;
+    if(!isMale) bf += 11.43;
+    return bf/100;
+  }
+  return null;
+}
+
+function computeFitness(weight, height, bfPercent, skinFold, isMale){
+  const w = parseNumber(weight);
+  const h = parseNumber(height);
+  const BF = computeBF(bfPercent, skinFold, isMale);
+  if(w === null || h === null || BF === null) return null;
+  const t = (h > 3 ? h/100 : h); // accept cm or m
+  if(t <= 0) return null;
+  const tPow = Math.pow(t, 2.5);
+  const inner = Math.pow(1 - BF, 2);
+  const coeff = isMale ? 3.9 : 5.18;
+  return coeff * w * inner / tPow - 15;
+}
+
+function safeFixed(val, decimals){
+  if(val === null || val === undefined || Number.isNaN(val)) return '—';
+  return Number(val).toFixed(decimals);
+}
+
+function formatDateISO(d){
+  // expecting 'YYYY-MM-DD' string
+  if(!d) return '';
+  // if already in ISO, return as is
+  return d;
+}
+
+function ensureSorted(){
+// sort data oldest -> newest by date
+data.sort((a,b) => new Date(a.date) - new Date(b.date));
+}
+
+function updateChart(){
+ensureSorted();
+const ctx = document.getElementById('fitnessChart');
+if(chart){ chart.destroy(); chart = null; }
+
+// labels formatés DD/MM
+const labels = data.map(d => {
+if(!d.date) return '';
+const dt = new Date(d.date);
+const day = String(dt.getDate()).padStart(2,'0');
+const month = String(dt.getMonth()+1).padStart(2,'0');
+return `${day}/${month}`;
+});
+
+const fitnessArr = data.map(d => (Number.isFinite(d.fitness) ? parseFloat(Number(d.fitness).toFixed(1)) : null));
+const bfArr = data.map(d => (Number.isFinite(d.bf) ? parseFloat(Number(d.bf).toFixed(1)) : null));
+const weightArr = data.map(d => (Number.isFinite(d.weight) ? d.weight : null));
+
+const minMax = (arr, minDefault, maxDefault) => {
+const vals = arr.filter(v => v !== null);
+if(vals.length === 0) return {min: minDefault, max: maxDefault};
+const min = Math.min(...vals);
+const max = Math.max(...vals);
+return {min: min - 5 < 0 ? 0 : min - 5, max: max + 5};
+}
+
+const fRange = minMax(fitnessArr, 0, 100);
+const bfRange = minMax(bfArr, 0, 60);
+const wRange = minMax(weightArr, 20, 200);
+
+chart = new Chart(ctx, {
+type: 'line',
+data: {
+labels: labels,
+datasets: [
+{ label: 'Fitness', data: fitnessArr, yAxisID: 'y1', borderWidth: 2, spanGaps: true },
+{ label: 'Bodyfat %', data: bfArr, yAxisID: 'y2', borderDash: [5,5], spanGaps: true },
+{ label: 'Poids (kg)', data: weightArr, yAxisID: 'y3', borderWidth: 2, spanGaps: true }
+]
+},
+options: {
+responsive: true,
+interaction: { mode: 'index', intersect: false },
+scales: {
+y1: { type: 'linear', position: 'left', min: fRange.min, max: fRange.max },
+y2: { type: 'linear', position: 'right', min: bfRange.min, max: bfRange.max, grid: { drawOnChartArea: false } },
+y3: { type: 'linear', position: 'right', min: wRange.min, max: wRange.max, grid: { drawOnChartArea: false } }
+}
+}
+});
+}
+
+
+function saveData(){
+  try{
+    localStorage.setItem('fitnessData', JSON.stringify(data));
+  }catch(e){
+    console.error('Erreur en sauvegardant les données', e);
+  }
+}
+
+function renderHistory(){
+  ensureSorted();
+  const tbody = document.querySelector('#historyTable tbody');
+  tbody.innerHTML = '';
+  data.forEach((d, i) => {
+    const tr = document.createElement('tr');
+    const bfDisplay = Number.isFinite(d.bf) ? Number(d.bf).toFixed(1) : '—';
+    const fitnessDisplay = Number.isFinite(d.fitness) ? Number(d.fitness).toFixed(1) : '—';
+    const skinFoldDisplay = (d.skinFold || d.skinFold === 0) ? d.skinFold : '—';
+    tr.innerHTML = `
+      <td>${d.date || ''}</td>
+      <td>${d.weight || '—'}</td>
+      <td>${d.height || '—'}</td>
+      <td>${bfDisplay}</td>
+      <td>${skinFoldDisplay}</td>
+      <td>${fitnessDisplay}</td>
+      <td><button data-index='${i}'>Supprimer</button></td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function updateResults(){
+  const weight = parseNumber(document.getElementById('massInput').value);
+  const height = parseNumber(document.getElementById('heightInput').value);
+  const bf = parseNumber(document.getElementById('bfPercent').value);
+  const skinFold = parseNumber(document.getElementById('skinFold').value);
+  const isMale = document.querySelector('input[name="gender"]:checked').value === 'male';
+  const measure = document.querySelector('input[name="measure"]:checked').value;
+
+  const BFused = (measure === 'bf') ? (bf !== null ? bf/100 : null) : computeBF(null, skinFold, isMale);
+  const fitness = computeFitness(weight, height, (measure === 'bf' ? bf : null), (measure === 'skinFold' ? skinFold : null), isMale);
+
+  const bfText = (BFused !== null && Number.isFinite(BFused)) ? (BFused * 100).toFixed(1) + '%' : '—';
+  const fitText = (fitness !== null && Number.isFinite(fitness)) ? Number(fitness).toFixed(1) : '—';
+  document.getElementById('output').textContent = `Fitness : ${fitText} | Bodyfat : ${bfText}`;
+}
+
+// attach listeners
+['massInput','heightInput','bfPercent','skinFold'].forEach(id => {
+  const el = document.getElementById(id);
+  if(el) el.addEventListener('input', updateResults);
+});
+
+// radio changes
+['gender','measure'].forEach(name => {
+  document.querySelectorAll(`input[name="${name}"]`).forEach(el => {
+    el.addEventListener('change', () => {
+      if(name === 'measure'){
+        const use = document.querySelector('input[name="measure"]:checked').value;
+        document.getElementById('bfPercent').style.display = use === 'bf' ? 'block' : 'none';
+        document.getElementById('skinFold').style.display = use === 'skinFold' ? 'block' : 'none';
+      }
+      updateResults();
+    });
+  });
+});
+
+// delete row
+document.getElementById('historyTable').addEventListener('click', e => {
+  if(e.target && e.target.tagName === 'BUTTON'){
+    const i = parseInt(e.target.dataset.index, 10);
+    if(!Number.isNaN(i)){
+      data.splice(i, 1);
+      saveData();
+      updateChart();
+      renderHistory();
+    }
+  }
+});
+
+// add entry
+document.getElementById('addEntry').addEventListener('click', () => {
+  const dateEl = document.getElementById('dateInput');
+  const date = dateEl && dateEl.value ? dateEl.value : new Date().toISOString().slice(0,10);
+  const weight = parseNumber(document.getElementById('massInput').value);
+  const height = parseNumber(document.getElementById('heightInput').value);
+  const bf = parseNumber(document.getElementById('bfPercent').value);
+  const skinFold = parseNumber(document.getElementById('skinFold').value);
+  const isMale = document.querySelector('input[name="gender"]:checked').value === 'male';
+  const measure = document.querySelector('input[name="measure"]:checked').value;
+
+  // validation according to selected measure
+  if(!Number.isFinite(weight) || !Number.isFinite(height) || (measure === 'bf' && !Number.isFinite(bf)) || (measure === 'skinFold' && !Number.isFinite(skinFold))){
+    alert('Veuillez remplir les champs poids, taille et bodyfat OU pli abdominal correctement.');
+    return;
+  }
+
+  const BFpercent = (measure === 'bf') ? bf : (computeBF(null, skinFold, isMale) * 100);
+  const fitness = computeFitness(weight, height, (measure === 'bf' ? bf : null), (measure === 'skinFold' ? skinFold : null), isMale);
+
+  data.push({ date: date, weight: weight, height: height, bf: BFpercent, skinFold: Number.isFinite(skinFold) ? skinFold : null, fitness: fitness, isMale: !!isMale });
+  saveData();
+  updateChart();
+  renderHistory();
+});
+
+// reset
+document.getElementById('resetData').addEventListener('click', () => {
+  if(confirm('Effacer toutes les données ?')){
+    data = [];
+    saveData();
+    updateChart();
+    renderHistory();
+  }
+});
+
+// initial render
+updateResults();
+updateChart();
+renderHistory();
+</script>
+</body>
+</html>
